@@ -2,33 +2,32 @@ package com.accessdroid.termux;
 
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Activity;
-import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.text.InputType;
+import android.view.Gravity;
 import android.view.View;
 import android.view.accessibility.AccessibilityManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.List;
-import java.util.Set;
 
 /**
- * AccessDroid Settings — Onboarding, VLM config, status.
+ * AccessDroid Settings — onboarding, status, quick actions, VLM config.
  *
- * Provides a minimal Activity UI that:
- *  1. Guides the user through enabling the AccessibilityService (onboarding).
- *  2. Lets the user configure a VLM provider (endpoint + API key + model name).
- *  3. Displays live status: service running / am socket / termux-perms.
- *
- * The UI is built programmatically (no XML layout files) to avoid
- * inflate-time dependency on a build toolchain; it keeps the
- * aapt2-only build process in build.sh working.
+ * Cards built around the current card container so all content nests inside
+ * the rounded card (previously helpers appended to root and cards rendered
+ * empty).  Built programmatically (no XML layouts) for the aapt2-only chain.
  */
 public class SettingsActivity extends Activity {
 
@@ -38,55 +37,101 @@ public class SettingsActivity extends Activity {
     static final String KEY_VLM_MODEL    = "vlm_model";
     static final String KEY_SECRET       = "am_secret";
 
-    // UI references (set in onCreate)
+    // UI references
     private TextView tvServiceStatus, tvSocketStatus, tvVlmStatus;
     private EditText etEndpoint, etApiKey, etModel, etSecret;
-    private Button   btnToggle, btnSave, btnOnboard;
+    private LinearLayout root, currentCard;
+
+    // ── Palette ──
+    private static final int BG_DARK       = 0xFF0F1117;
+    private static final int BG_CARD       = 0xFF1A1D27;
+    private static final int BG_INPUT      = 0xFF22263A;
+    private static final int ACCENT_CYAN   = 0xFF00D2FF;
+    private static final int ACCENT_GREEN  = 0xFF00E676;
+    private static final int ACCENT_RED    = 0xFFFF5252;
+    private static final int TEXT_PRIMARY  = 0xFFE8EAF6;
+    private static final int TEXT_SECONDARY = 0xFF90A4AE;
+    private static final int TEXT_DIM      = 0xFF546E7A;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
 
-        // ── root layout ──
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(24), dp(24), dp(24), dp(24));
-        root.setBackgroundColor(0xFF1A1A2E);  // dark background
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(BG_DARK);
 
-        // ── title ──
+        root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(20), dp(16), dp(20), dp(24));
+        root.setBackgroundColor(BG_DARK);
+
+        // ── header ──
+        TextView tvVersion = new TextView(this);
+        tvVersion.setText(getVersionLabel());
+        tvVersion.setTextColor(TEXT_DIM);
+        tvVersion.setTextSize(11);
+        tvVersion.setGravity(Gravity.END);
+        root.addView(tvVersion);
+
         TextView title = new TextView(this);
-        title.setText("AccessDroid — Settings");
-        title.setTextColor(0xFF00D2FF);
-        title.setTextSize(22);
-        title.setPadding(0, 0, 0, dp(16));
+        title.setText("AccessDroid");
+        title.setTextColor(ACCENT_CYAN);
+        title.setTextSize(24);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setPadding(0, dp(4), 0, dp(4));
         root.addView(title);
 
-        // ── Status section ──
-        root.addView(sectionLabel("STATUS"));
+        TextView subtitle = new TextView(this);
+        subtitle.setText("Direct App Control from Termux");
+        subtitle.setTextColor(TEXT_SECONDARY);
+        subtitle.setTextSize(13);
+        subtitle.setPadding(0, 0, 0, dp(16));
+        root.addView(subtitle);
 
-        tvServiceStatus = statusRow(root, "AccessibilityService:  ");
-        tvSocketStatus  = statusRow(root, "Termux am socket:     ");
-        tvVlmStatus     = statusRow(root, "VLM config:           ");
+        // ── STATUS card ──
+        buildCard("STATUS");
+        tvServiceStatus = statusRow("Accessibility Service");
+        tvSocketStatus  = statusRow("Termux AM Socket");
+        tvVlmStatus     = statusRow("VLM Provider");
+        endCard();
 
-        // ── Onboarding button ──
-        btnOnboard = accentButton(root, "Run Onboarding Setup", 0xFF00CC66);
-        btnOnboard.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { runOnboarding(); } });
+        // ── QUICK ACTIONS card ──
+        buildCard("QUICK ACTIONS");
+        actionButton("Open Accessibility Settings", 0xFF1B5E20, new View.OnClickListener() {
+            public void onClick(View v) { openAccessibilitySettings(); }
+        });
+        actionButton("Enable Termux AM Socket", 0xFF0D47A1, new View.OnClickListener() {
+            public void onClick(View v) { enableTermuxSocket(); }
+        });
+        actionButton("Open VLM Agent", 0xFF4A148C, new View.OnClickListener() {
+            public void onClick(View v) {
+                try { startActivity(new Intent(SettingsActivity.this, VlmAgentActivity.class)); }
+                catch (Exception e) { Toast.makeText(SettingsActivity.this, "VLM Agent not available", Toast.LENGTH_SHORT).show(); }
+            }
+        });
+        endCard();
 
-        // ── Separator ──
-        root.addView(separator());
+        // ── VLM CONFIG card ──
+        buildCard("VLM PROVIDER");
+        etEndpoint = labeledInput("API Endpoint", "https://api.openai.com/v1/chat/completions");
+        etApiKey   = labeledInput("API Key", "sk-...");
+        etModel    = labeledInput("Vision Model", "gpt-4o");
+        etSecret   = labeledInput("AccessDroid Secret", "termux-accessdroid-2025");
+        actionButton("Save Configuration", 0xFF00838F, new View.OnClickListener() {
+            public void onClick(View v) { saveConfig(); }
+        });
+        endCard();
 
-        // ── VLM Provider section ──
-        root.addView(sectionLabel("VLM PROVIDER"));
+        // ── footer ──
+        TextView footer = new TextView(this);
+        footer.setText("github.com/yashas-13/accessdroid-termux");
+        footer.setTextColor(TEXT_DIM);
+        footer.setTextSize(11);
+        footer.setGravity(Gravity.CENTER);
+        footer.setPadding(0, dp(20), 0, dp(8));
+        root.addView(footer);
 
-        etEndpoint = labeledInput(root, "API Endpoint", "https://api.openai.com/v1/chat/completions");
-        etApiKey   = labeledInput(root, "API Key",      "sk-...");
-        etModel    = labeledInput(root, "Model",        "gpt-4o");
-        etSecret   = labeledInput(root, "amctl secret", "termux-accessdroid-2025");
-
-        btnSave = accentButton(root, "Save Config", 0xFF0088CC);
-        btnSave.setOnClickListener(new View.OnClickListener() { public void onClick(View v) { saveConfig(); } });
-
-        // ── Refresh on resume ──
-        setContentView(root);
+        scroll.addView(root);
+        setContentView(scroll);
         refreshStatus();
     }
 
@@ -101,12 +146,17 @@ public class SettingsActivity extends Activity {
     // ═══════════════════════════════════════════════════════════════════
 
     private void refreshStatus() {
-        tvServiceStatus.setText(statusText(isAccessibilityEnabled(), "ENABLED ✓", "DISABLED ✗"));
-        tvSocketStatus.setText(statusText(isTermuxSocketEnabled(), "ENABLED ✓", "DISABLED ✗"));
+        setIndicator(tvServiceStatus, isAccessibilityEnabled());
+        setIndicator(tvSocketStatus, isTermuxSocketEnabled());
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
-        boolean vlmCfg = prefs.getString(KEY_VLM_ENDPOINT, "").length() > 5
-                      && prefs.getString(KEY_VLM_API_KEY, "").length() > 5;
-        tvVlmStatus.setText(statusText(vlmCfg, "CONFIGURED ✓", "NOT CONFIGURED ✗"));
+        boolean vlmOk = prefs.getString(KEY_VLM_ENDPOINT, "").length() > 5
+                     && prefs.getString(KEY_VLM_API_KEY, "").length() > 5;
+        setIndicator(tvVlmStatus, vlmOk);
+    }
+
+    private void setIndicator(TextView tv, boolean ok) {
+        tv.setText(ok ? "● ENABLED" : "● DISABLED");
+        tv.setTextColor(ok ? ACCENT_GREEN : ACCENT_RED);
     }
 
     private boolean isAccessibilityEnabled() {
@@ -117,7 +167,6 @@ public class SettingsActivity extends Activity {
         for (AccessibilityServiceInfo info : list) {
             if (info.getId().equals(svc)) return true;
         }
-        // fallback: also check secure settings directly
         try {
             String raw = Settings.Secure.getString(getContentResolver(),
                     Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
@@ -128,41 +177,19 @@ public class SettingsActivity extends Activity {
     private boolean isTermuxSocketEnabled() {
         try {
             Process p = Runtime.getRuntime().exec(
-                    new String[]{"sh", "-c", "cat $HOME/.termux/termux.properties 2>/dev/null | grep -q run-termux-am-socket-server=true"});
+                    new String[]{"sh", "-c",
+                        "cat $HOME/.termux/termux.properties 2>/dev/null | grep -q run-termux-am-socket-server=true"});
             p.waitFor();
             return p.exitValue() == 0;
         } catch (Exception e) { return false; }
     }
 
-    private String statusText(boolean ok, String on, String off) { return ok ? on : off; }
-
-    private TextView statusRow(LinearLayout parent, String label) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(0, dp(4), 0, dp(4));
-
-        TextView lbl = new TextView(this);
-        lbl.setText(label);
-        lbl.setTextColor(0xFFBBBBBB);
-        lbl.setTextSize(14);
-        row.addView(lbl);
-
-        TextView val = new TextView(this);
-        val.setTextColor(0xFF66FF66);
-        val.setTextSize(14);
-        row.addView(val);
-
-        parent.addView(row);
-        return val;
-    }
-
     // ═══════════════════════════════════════════════════════════════════
-    //                         ONBOARDING
+    //                         QUICK ACTIONS
     // ═══════════════════════════════════════════════════════════════════
 
-    private void runOnboarding() {
-        // Step 1: Open Accessibility settings
-        Toast.makeText(this, "Step 1: Enable AccessDroid in Accessibility settings", Toast.LENGTH_LONG).show();
+    private void openAccessibilitySettings() {
+        Toast.makeText(this, "Enable AccessDroid in Accessibility settings", Toast.LENGTH_LONG).show();
         try {
             Intent i = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -172,8 +199,23 @@ public class SettingsActivity extends Activity {
         }
     }
 
+    private void enableTermuxSocket() {
+        try {
+            String cmd = "sed -i 's/run-termux-am-socket-server=false/run-termux-am-socket-server=true/' "
+                + "$HOME/.termux/termux.properties 2>/dev/null; "
+                + "grep -q run-termux-am-socket-server=true $HOME/.termux/termux.properties "
+                + "|| echo 'run-termux-am-socket-server=true' >> $HOME/.termux/termux.properties; "
+                + "termux-reload-settings 2>/dev/null";
+            Runtime.getRuntime().exec(new String[]{"sh", "-c", cmd}).waitFor();
+            Toast.makeText(this, "AM socket enabled. Restart Termux to apply.", Toast.LENGTH_LONG).show();
+            refreshStatus();
+        } catch (Exception e) {
+            Toast.makeText(this, "Could not enable socket", Toast.LENGTH_SHORT).show();
+        }
+    }
+
     // ═══════════════════════════════════════════════════════════════════
-    //                         SAVE CONFIG
+    //                         SAVE / LOAD CONFIG
     // ═══════════════════════════════════════════════════════════════════
 
     private void saveConfig() {
@@ -183,7 +225,7 @@ public class SettingsActivity extends Activity {
         ed.putString(KEY_VLM_MODEL,    etModel.getText().toString().trim());
         ed.putString(KEY_SECRET,       etSecret.getText().toString().trim());
         ed.apply();
-        Toast.makeText(this, "Config saved", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "Configuration saved", Toast.LENGTH_SHORT).show();
         refreshStatus();
     }
 
@@ -196,67 +238,123 @@ public class SettingsActivity extends Activity {
     }
 
     // ═══════════════════════════════════════════════════════════════════
-    //                     UI BUILDER HELPERS
+    //                     UI BUILDER HELPERS (card-aware)
     // ═══════════════════════════════════════════════════════════════════
 
-    private TextView sectionLabel(String text) {
+    private void buildCard(String title) {
+        currentCard = new LinearLayout(this);
+        currentCard.setOrientation(LinearLayout.VERTICAL);
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(BG_CARD);
+        bg.setCornerRadius(dp(12));
+        currentCard.setBackground(bg);
+        currentCard.setPadding(dp(16), dp(14), dp(16), dp(12));
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(12);
+        currentCard.setLayoutParams(lp);
+
         TextView tv = new TextView(this);
-        tv.setText(text);
-        tv.setTextColor(0xFF00D2FF);
-        tv.setTextSize(16);
-        tv.setPadding(0, dp(16), 0, dp(8));
-        return tv;
+        tv.setText(title);
+        tv.setTextColor(ACCENT_CYAN);
+        tv.setTextSize(12);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setLetterSpacing(0.08f);
+        tv.setPadding(0, 0, 0, dp(8));
+        currentCard.addView(tv);
+
+        root.addView(currentCard);
     }
 
-    private EditText labeledInput(LinearLayout parent, String label, String hint) {
+    private void endCard() { currentCard = null; }
+
+    private LinearLayout destination() {
+        return currentCard != null ? currentCard : root;
+    }
+
+    private TextView statusRow(String label) {
         LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.VERTICAL);
-        row.setPadding(0, dp(8), 0, dp(8));
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(6), 0, dp(6));
 
         TextView lbl = new TextView(this);
         lbl.setText(label);
-        lbl.setTextColor(0xFFAAAAAA);
-        lbl.setTextSize(12);
+        lbl.setTextColor(TEXT_SECONDARY);
+        lbl.setTextSize(13);
+        lbl.setLayoutParams(new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(lbl);
+
+        TextView val = new TextView(this);
+        val.setTextSize(12);
+        val.setTypeface(Typeface.DEFAULT_BOLD);
+        row.addView(val);
+
+        destination().addView(row);
+        return val;
+    }
+
+    private void actionButton(String text, int bgColor, View.OnClickListener onClick) {
+        Button btn = new Button(this);
+        btn.setText(text);
+        btn.setTextColor(TEXT_PRIMARY);
+        btn.setTextSize(13);
+        btn.setTypeface(Typeface.DEFAULT_BOLD);
+        btn.setGravity(Gravity.CENTER);
+        btn.setOnClickListener(onClick);
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(bgColor);
+        bg.setCornerRadius(dp(8));
+        btn.setBackground(bg);
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(6);
+        btn.setLayoutParams(lp);
+        destination().addView(btn);
+    }
+
+    private EditText labeledInput(String label, String hint) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setPadding(0, dp(6), 0, dp(6));
+
+        TextView lbl = new TextView(this);
+        lbl.setText(label);
+        lbl.setTextColor(TEXT_SECONDARY);
+        lbl.setTextSize(11);
         row.addView(lbl);
 
         EditText et = new EditText(this);
         et.setHint(hint);
-        et.setTextColor(0xFFFFFFFF);
-        et.setHintTextColor(0xFF666666);
-        et.setTextSize(14);
+        et.setTextColor(TEXT_PRIMARY);
+        et.setHintTextColor(TEXT_DIM);
+        et.setTextSize(13);
         et.setSingleLine(true);
-        et.setBackgroundColor(0xFF2A2A3E);
-        et.setPadding(dp(12), dp(8), dp(12), dp(8));
-        row.addView(et);
+        et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_NORMAL);
 
-        parent.addView(row);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(BG_INPUT);
+        bg.setCornerRadius(dp(8));
+        et.setBackground(bg);
+        et.setPadding(dp(12), dp(10), dp(12), dp(10));
+
+        row.addView(et);
+        destination().addView(row);
         return et;
     }
 
-    private Button accentButton(LinearLayout parent, String text, int color) {
-        Button btn = new Button(this);
-        btn.setText(text);
-        btn.setTextColor(0xFFFFFFFF);
-        btn.setBackgroundColor(color);
-        btn.setPadding(dp(16), dp(10), dp(16), dp(10));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(8);
-        btn.setLayoutParams(lp);
-        parent.addView(btn);
-        return btn;
-    }
-
-    private View separator() {
-        View v = new View(this);
-        v.setBackgroundColor(0xFF333355);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(1));
-        lp.topMargin = dp(16);
-        lp.bottomMargin = dp(8);
-        v.setLayoutParams(lp);
-        return v;
+    private String getVersionLabel() {
+        try {
+            PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return "v" + pi.versionName + "  (" + pi.versionCode + ")";
+        } catch (Exception e) { return ""; }
     }
 
     private int dp(int px) {

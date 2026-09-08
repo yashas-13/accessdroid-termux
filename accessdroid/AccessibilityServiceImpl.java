@@ -46,6 +46,20 @@ public class AccessibilityServiceImpl extends AccessibilityService {
     private static final String ACTION_PRESS_KEY = "com.accessdroid.termux.ACTION_PRESS_KEY";
     private static final String ACTION_SCREENDUMP = "com.accessdroid.termux.ACTION_SCREENDUMP";
     private static final String ACTION_GET_UI_TREE = "com.accessdroid.termux.ACTION_GET_UI_TREE";
+    // Extra actions for AI agent control
+    private static final String ACTION_PINCH = "com.accessdroid.termux.ACTION_PINCH";
+    private static final String ACTION_DOUBLE_TAP = "com.accessdroid.termux.ACTION_DOUBLE_TAP";
+    private static final String ACTION_CLEAR_TEXT = "com.accessdroid.termux.ACTION_CLEAR_TEXT";
+    private static final String ACTION_PASTE = "com.accessdroid.termux.ACTION_PASTE";
+    private static final String ACTION_FOCUS = "com.accessdroid.termux.ACTION_FOCUS";
+    private static final String ACTION_NOTIFICATIONS = "com.accessdroid.termux.ACTION_NOTIFICATIONS";
+    private static final String ACTION_QUICK_SETTINGS = "com.accessdroid.termux.ACTION_QUICK_SETTINGS";
+    private static final String ACTION_LOCK = "com.accessdroid.termux.ACTION_LOCK";
+    private static final String ACTION_SCREENSHOT = "com.accessdroid.termux.ACTION_SCREENSHOT";
+    private static final String ACTION_OPEN_SETTINGS = "com.accessdroid.termux.ACTION_OPEN_SETTINGS";
+    private static final String ACTION_START_ACTIVITY = "com.accessdroid.termux.ACTION_START_ACTIVITY";
+    private static final String ACTION_OPEN_URI = "com.accessdroid.termux.ACTION_OPEN_URI";
+    private static final String ACTION_POWER = "com.accessdroid.termux.ACTION_POWER";
 
     static AccessibilityServiceImpl sInstance;
     int screenW, screenH;
@@ -56,6 +70,24 @@ public class AccessibilityServiceImpl extends AccessibilityService {
     // Screenshot callback state
     interface ScreenshotCB { void onResult(android.graphics.Bitmap bmp); }
     ScreenshotCB pendingCb = null;
+
+    public boolean isConnected() { return sInstance != null; }
+
+    public void captureBitmap(final ScreenshotCB cb) {
+        if (Build.VERSION.SDK_INT < 33) { if (cb != null) cb.onResult(null); return; }
+        takeScreenshot(android.view.Display.DEFAULT_DISPLAY, getMainExecutor(),
+            new TakeScreenshotCallback() {
+                @Override public void onSuccess(ScreenshotResult r) {
+                    android.graphics.Bitmap bmp = null;
+                    try { bmp = android.graphics.Bitmap.wrapHardwareBuffer(r.getHardwareBuffer(), r.getColorSpace()); } catch (Exception e) { Log.w(TAG, "wrapHB failed", e); }
+                    if (cb != null) cb.onResult(bmp);
+                }
+                @Override public void onFailure(int errCode) {
+                    Log.e(TAG, "captureBitmap fail " + errCode);
+                    if (cb != null) cb.onResult(null);
+                }
+            });
+    }
 
     @Override
     public void onServiceConnected() {
@@ -88,6 +120,19 @@ public class AccessibilityServiceImpl extends AccessibilityService {
         filter.addAction(ACTION_PRESS_KEY);
         filter.addAction(ACTION_SCREENDUMP);
         filter.addAction(ACTION_GET_UI_TREE);
+        filter.addAction(ACTION_PINCH);
+        filter.addAction(ACTION_DOUBLE_TAP);
+        filter.addAction(ACTION_CLEAR_TEXT);
+        filter.addAction(ACTION_PASTE);
+        filter.addAction(ACTION_FOCUS);
+        filter.addAction(ACTION_NOTIFICATIONS);
+        filter.addAction(ACTION_QUICK_SETTINGS);
+        filter.addAction(ACTION_LOCK);
+        filter.addAction(ACTION_SCREENSHOT);
+        filter.addAction(ACTION_OPEN_SETTINGS);
+        filter.addAction(ACTION_START_ACTIVITY);
+        filter.addAction(ACTION_OPEN_URI);
+        filter.addAction(ACTION_POWER);
         registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED);
         Log.i(TAG, "AccessibilityService connected – ready");
     }
@@ -259,18 +304,151 @@ public class AccessibilityServiceImpl extends AccessibilityService {
             }
             case ACTION_PRESS_KEY: {
                 int keyCode = intent.getIntExtra("keyCode", 0);
-                // AccessibilityService only exposes a few global actions,
-                // not arbitrary keycodes. Map the handful we can.
                 int global = -1;
                 switch (keyCode) {
                     case KeyEvent.KEYCODE_BACK:        global = GLOBAL_ACTION_BACK; break;
                     case KeyEvent.KEYCODE_HOME:        global = GLOBAL_ACTION_HOME; break;
                     case KeyEvent.KEYCODE_APP_SWITCH:  global = GLOBAL_ACTION_RECENTS; break;
+                    case KeyEvent.KEYCODE_VOLUME_UP:   global = -2; break; // handled below
+                    case KeyEvent.KEYCODE_VOLUME_DOWN: global = -3; break;
                     default: 
                         Log.w(TAG, "unsupported keycode via a11y: " + keyCode);
                         return;
                 }
-                performGlobalAction(global);
+                if (global == -2 || global == -3) {
+                    // Volume via audio manager fallback
+                    try {
+                        android.media.AudioManager am = (android.media.AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                        if (am != null) {
+                            if (global == -2) am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_RAISE, android.media.AudioManager.FLAG_SHOW_UI);
+                            else am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_LOWER, android.media.AudioManager.FLAG_SHOW_UI);
+                        }
+                    } catch (Exception e) { Log.w(TAG, "volume adjust fail", e); }
+                } else {
+                    performGlobalAction(global);
+                }
+                break;
+            }
+            case ACTION_PINCH: {
+                int cx = intent.getIntExtra("cx", screenW/2);
+                int cy = intent.getIntExtra("cy", screenH/2);
+                float scale = intent.getFloatExtra("scale", 0.5f);
+                int dist = Math.min(screenW, screenH) / 3;
+                int d = (int)(dist * (1 - scale));
+                Path p1 = new Path(); p1.moveTo(cx - dist/2, cy); p1.lineTo(cx - d/2, cy);
+                Path p2 = new Path(); p2.moveTo(cx + dist/2, cy); p2.lineTo(cx + d/2, cy);
+                GestureDescription gd = new GestureDescription.Builder()
+                    .addStroke(new GestureDescription.StrokeDescription(p1, 0, 400))
+                    .addStroke(new GestureDescription.StrokeDescription(p2, 0, 400))
+                    .build();
+                run(gd, scale < 1 ? "pinchIn" : "pinchOut");
+                break;
+            }
+            case ACTION_DOUBLE_TAP: {
+                int x = intent.getIntExtra("x", -1);
+                int y = intent.getIntExtra("y", -1);
+                if (x < 0 || y < 0) return;
+                Path p1 = new Path(); p1.moveTo(x, y);
+                GestureDescription.StrokeDescription s1 = new GestureDescription.StrokeDescription(p1, 0, 40);
+                Path p2 = new Path(); p2.moveTo(x, y);
+                GestureDescription.StrokeDescription s2 = new GestureDescription.StrokeDescription(p2, 120, 40);
+                GestureDescription gd = new GestureDescription.Builder()
+                    .addStroke(s1).addStroke(s2).build();
+                run(gd, "doubleTap");
+                break;
+            }
+            case ACTION_CLEAR_TEXT: {
+                AccessibilityNodeInfo f = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                if (f != null) {
+                    Bundle b = new Bundle();
+                    b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "");
+                    f.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b);
+                }
+                break;
+            }
+            case ACTION_PASTE: {
+                AccessibilityNodeInfo f2 = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                if (f2 != null) f2.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+                break;
+            }
+            case ACTION_FOCUS: {
+                String txt = intent.getStringExtra("text");
+                String rid = intent.getStringExtra("id");
+                AccessibilityNodeInfo root = getRootInActiveWindow();
+                if (root == null) break;
+                AccessibilityNodeInfo target = null;
+                if (txt != null && !txt.isEmpty()) target = findByText(root, txt);
+                else if (rid != null && !rid.isEmpty()) {
+                    List<AccessibilityNodeInfo> nodes = root.findAccessibilityNodeInfosByViewId(rid);
+                    if (!nodes.isEmpty()) target = nodes.get(0);
+                }
+                if (target != null) target.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+                break;
+            }
+            case ACTION_NOTIFICATIONS:
+                performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS);
+                break;
+            case ACTION_QUICK_SETTINGS:
+                performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS);
+                break;
+            case ACTION_LOCK:
+                if (Build.VERSION.SDK_INT >= 28) performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN);
+                break;
+            case ACTION_SCREENSHOT:
+                if (Build.VERSION.SDK_INT >= 28) performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT);
+                break;
+            case ACTION_POWER:
+                if (Build.VERSION.SDK_INT >= 30) performGlobalAction(GLOBAL_ACTION_POWER_DIALOG);
+                break;
+            case ACTION_OPEN_SETTINGS: {
+                try {
+                    String page = intent.getStringExtra("page");
+                    Intent launch;
+                    if (page != null && !page.isEmpty()) {
+                        launch = new Intent(page);
+                        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    } else {
+                        launch = new Intent(android.provider.Settings.ACTION_SETTINGS);
+                        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    }
+                    startActivity(launch);
+                } catch (Exception e) { Log.w(TAG, "openSettings fail", e); }
+                break;
+            }
+            case ACTION_START_ACTIVITY: {
+                try {
+                    String pkg = intent.getStringExtra("package");
+                    String cls = intent.getStringExtra("class");
+                    String action2 = intent.getStringExtra("action");
+                    Intent launch2 = null;
+                    if (action2 != null && !action2.isEmpty()) {
+                        launch2 = new Intent(action2);
+                    }
+                    if (pkg != null && !pkg.isEmpty()) {
+                        android.content.pm.PackageManager pm = getPackageManager();
+                        if (launch2 == null) launch2 = pm.getLaunchIntentForPackage(pkg);
+                        else launch2.setPackage(pkg);
+                    }
+                    if (cls != null && !cls.isEmpty() && pkg != null) {
+                        launch2 = new Intent();
+                        launch2.setClassName(pkg, cls);
+                    }
+                    if (launch2 != null) { launch2.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); startActivity(launch2); }
+                } catch (Exception e) { Log.w(TAG, "startActivity fail", e); }
+                break;
+            }
+            case ACTION_OPEN_URI: {
+                try {
+                    String uri = intent.getStringExtra("uri");
+                    String mime = intent.getStringExtra("mime");
+                    if (uri != null) {
+                        Intent open = new Intent(Intent.ACTION_VIEW);
+                        open.setData(android.net.Uri.parse(uri));
+                        if (mime != null && !mime.isEmpty()) open.setType(mime);
+                        open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        startActivity(open);
+                    }
+                } catch (Exception e) { Log.w(TAG, "openUri fail", e); }
                 break;
             }
         }
@@ -319,6 +497,39 @@ public class AccessibilityServiceImpl extends AccessibilityService {
             new GestureDescription.StrokeDescription(p, 0, 200);
         return new GestureDescription.Builder().addStroke(s).build();
     }
+
+    /* -------------------------------------------------------------- */
+    /*                  VLM Agent helpers                            */
+    /* -------------------------------------------------------------- */
+    public void vlmClick(float nx, float ny) {
+        // VLM returns normalized [0..1000] coords → map to screen pixels
+        long x = (long)(nx / 1000.0f * screenW);
+        long y = (long)(ny / 1000.0f * screenH);
+        run(makeTap(x, y, 80), "vlmClick");
+    }
+
+    public void vlmScroll(float nx, float ny) {
+        int cx = (int)(nx / 1000.0f * screenW);
+        int cy = (int)(ny / 1000.0f * screenH);
+        run(makeScroll(cx, cy, 0.5f), "vlmScroll");
+    }
+
+    public void typeText(String text) {
+        Bundle args = new Bundle();
+        args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+        AccessibilityNodeInfo focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        if (focused != null) {
+            focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+            focused.recycle();
+            Log.d(TAG, "typeText: " + text);
+        } else {
+            Log.w(TAG, "typeText: no focused input field");
+        }
+    }
+
+    public void pressBack()  { performGlobalAction(GLOBAL_ACTION_BACK); }
+    public void pressHome()  { performGlobalAction(GLOBAL_ACTION_HOME); }
+    public void pressRecents() { performGlobalAction(GLOBAL_ACTION_RECENTS); }
 
     /* -------------------------------------------------------------- */
     /*                      UI-tree / find helpers                    */

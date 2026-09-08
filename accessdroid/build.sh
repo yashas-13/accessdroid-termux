@@ -6,7 +6,10 @@ PROJ="/data/data/com.termux/files/home/bin/accessdroid"
 OUT="$PROJ/build"
 ANDROID_JAR=$(ls ~/android-sdk/platforms/android-*/android.jar 2>/dev/null | tail -1)
 [[ -z "$ANDROID_JAR" ]] && { echo "✗ android.jar not found in ~/android-sdk/platforms/"; exit 1; }
-ZIPALIGN=~/android-sdk/build-tools/35.0.0/zipalign
+SDK_BT=$(ls -d ~/android-sdk/build-tools/36.0.0 2>/dev/null || ls -d ~/android-sdk/build-tools/3[4-9]* 2>/dev/null | tail -1)
+[[ -z "$SDK_BT" ]] && { echo "✗ build-tools not found"; exit 1; }
+D8="bash $SDK_BT/d8"
+APKSIGNER="java -jar $SDK_BT/lib/apksigner.jar"
 KEYSTORE="$HOME/.android/debug.keystore"
 
 rm -rf "$OUT"
@@ -51,7 +54,7 @@ find "$OUT/classes" -name '*.class' | wc -l | xargs echo "     classes:"
 # 4. Convert → classes.dex
 echo "[4/7] Create DEX (d8)..."
 mkdir -p "$OUT/dex"
-d8 --output "$OUT/dex" \
+$D8 --output "$OUT/dex" \
     --lib "$ANDROID_JAR" \
     --min-api 24 \
     $(find "$OUT/classes" -name '*.class') 2>&1 | tail -5
@@ -78,7 +81,7 @@ if [[ ! -f "$KEYSTORE" ]]; then
         -storepass android -keypass android \
         -dname "CN=Android Debug,O=Android,C=US" 2>&1 | tail -3
 fi
-apksigner sign \
+$APKSIGNER sign \
     --ks "$KEYSTORE" \
     --ks-pass pass:android \
     --key-pass pass:android \
@@ -89,7 +92,7 @@ echo "     ✓ signed"
 # Verify
 echo ""
 echo "────────────────────────────────────────────"
-apksigner verify -v "$OUT/AccessDroid.apk" 2>&1 | head -10
+$APKSIGNER verify -v "$OUT/AccessDroid.apk" 2>&1 | head -10
 echo "────────────────────────────────────────────"
 aapt2 dump badging "$OUT/AccessDroid.apk" 2>&1 | grep -E 'package:|application-label:|sdkVersion:|uses-permission:|launchable-activity:' | head -12
 echo "────────────────────────────────────────────"

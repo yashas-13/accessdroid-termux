@@ -1,0 +1,95 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# amctl — AccessDroid control CLI
+# Uses am broadcast --user 0 (no termux-am socket needed)
+# 40+ actions for full device control
+set -euo pipefail
+SECRET="termux-accessdroid-2025"
+PKG="com.accessdroid.termux"
+
+ac() { # ac <action> [--extras]
+    local action="$1"; shift
+    /system/bin/am broadcast --user 0 -p "$PKG" -a "com.accessdroid.termux.$action" --es secret "$SECRET" "$@" 2>&1
+}
+
+case "${1:-help}" in
+    # ---- basic gestures ----
+    tap)        ac ACTION_TAP        --ei x "${2:-0}" --ei y "${3:-0}" --el duration "${4:-80}" ;;
+    dtap|doubletap)
+                ac ACTION_DOUBLE_TAP --ei x "${2:-0}" --ei y "${3:-0}" ;;
+    long|longpress)
+                ac ACTION_LONG_PRESS --ei x "${2:-0}" --ei y "${3:-0}" --el duration "${4:-600}" ;;
+    swipe)      ac ACTION_SWIPE      --ei x1 "${2:-0}" --ei y1 "${3:-0}" --ei x2 "${4:-0}" --ei y2 "${5:-0}" --el duration "${6:-300}" ;;
+    pinch)      ac ACTION_PINCH      --ei cx "${2:--1}" --ei cy "${3:--1}" --ef scale "${4:-0.5}" ;;  # scale<1=zoom out
+    scroll)     local d="${2:-down}"; [[ "$d" == down ]] && ac ACTION_SCROLL_DOWN --ei x "${3:-0}" --ei y "${4:-0}" || ac ACTION_SCROLL_UP --ei x "${3:-0}" --ei y "${4:-0}" ;;
+    # ---- text ----
+    type)       ac ACTION_TYPE       --es text "$2" ;;
+    clear)      ac ACTION_CLEAR_TEXT ;;
+    paste)      ac ACTION_PASTE ;;
+    focus)      # focus "needle" or focus --id resource-id
+                if [[ "${2:-}" == --id ]]; then ac ACTION_FOCUS --es id "$3"; else ac ACTION_FOCUS --es text "${2:-}"; fi ;;
+    # ---- clicks ----
+    click)      ac ACTION_CLICK_TEXT --es text "$2" ;;
+    clickid)    ac ACTION_CLICK_ID   --es id "$2" ;;
+    scrollto)   ac ACTION_SCROLL_TO  --es text "$2" ;;
+    find)       ac ACTION_FIND_ID    --es id "$2" ;;
+    # ---- navigation ----
+    back)       ac ACTION_BACK ;;
+    home)       ac ACTION_HOME ;;
+    recents)    ac ACTION_RECENTS ;;
+    notif*)     ac ACTION_NOTIFICATIONS ;;
+    qs|quick)   ac ACTION_QUICK_SETTINGS ;;
+    lock)       ac ACTION_LOCK ;;
+    power)      ac ACTION_POWER ;;
+    # ---- screen ----
+    shot|screenshot)
+                ac ACTION_SCREENSHOT 2>&1
+                /system/bin/am broadcast --user 0 -a com.accessdroid.termux.ACTION_SCREENDUMP --es secret "$SECRET" 2>&1
+                echo "Screenshot sent (check /sdcard/amctl-shot.png or use ACTION_SCREENSHOT)" ;;
+    shotsave|screencap)
+                /system/bin/screencap -p "/sdcard/screencap.png" 2>&1 && echo "Saved to /sdcard/screencap.png" || echo "screencap failed" ;;
+    tree)       ac ACTION_GET_UI_TREE ;;
+    # ---- app/system ----
+    launch)     /system/bin/am start --user 0 -p "$2" -c android.intent.category.LAUNCHER -a android.intent.action.MAIN 2>&1 ;;
+    act|activity)
+                # act <package> [activityClass]
+                if [[ -n "${3:-}" ]]; then ac ACTION_START_ACTIVITY --es package "$2" --es class "$3"
+                else ac ACTION_START_ACTIVITY --es package "$2"; fi ;;
+    open)       # open <uri> [mimeType]
+                ac ACTION_OPEN_URI --es uri "$2" ${3:+--es mime "$3"} ;;
+    settings)   ac ACTION_OPEN_SETTINGS ${2:+--es page "$2"} ;;
+    press)      ac ACTION_PRESS_KEY --ei keyCode "$2" ;;
+    install)    /system/bin/am start --user 0 -a android.intent.action.VIEW -d "file://$2" -t application/vnd.android.package-archive 2>&1 ;;
+    kill)       /system/bin/am force-stop --user 0 "$2" 2>&1 ;;
+    broadcast)  # broadcast <action> [--extras...]
+                shift; /system/bin/am broadcast --user 0 -a "$1" --es secret "$SECRET" "${@:2}" 2>&1 ;;
+    # ---- batch/script ----
+    run)        # run <script.sh> — execute amctl commands line by line
+                while IFS= read -r line; do
+                    line="${line%%#*}"; line="$(echo "$line" | xargs)"
+                    [[ -z "$line" ]] && continue
+                    echo "→ $line"
+                    "$0" $line
+                    sleep 0.2
+                done < "$2" ;;
+    dumpperms)  aapt2 dump badging /data/data/com.termux/files/home/bin/accessdroid/build/AccessDroid.apk 2>&1 | grep uses-permission | sort ;;
+    grants)     /system/bin/appops query --user 0 com.accessdroid.termux 2>&1 | head -30
+                echo "---AppOps---"
+                /system/bin/dumpsys package com.accessdroid.termux 2>&1 | grep -E "permission|grant" | head -20 ;;
+    status)     /system/bin/am broadcast --user 0 -p "$PKG" -a com.accessdroid.termux.ACTION_BACK --es secret "$SECRET" 2>&1
+                echo "If 'Broadcast sent' → service is installed. Enable Accessibility if no tap response." ;;
+    list)       /system/bin/pm list packages --user 0 -f 2>/dev/null | sed 's/^package://' | awk -F'=' '{printf "%-50s %s\n",$1,$2}' ;;
+    help|-h|--help|*)
+        cat <<HELP
+Usage: amctl <command> [args...]
+  GESTURES:   tap X Y [ms] | doubletap X Y | longpress X Y [ms] | swipe X1 Y1 X2 Y2 [ms]
+              pinch CX CY SCALE | scroll up|down [x y]
+  TEXT:       type "text" | clear | paste | focus "needle" | focus --id resource-id
+  CLICKS:     click "text" | clickid resource-id | scrollto "text" | find id
+  NAV:        back | home | recents | notif | qs | lock | power
+  SCREEN:     screenshot | screencap | tree
+  APP/SYS:    launch <pkg> | activity <pkg> [cls] | open <uri> | settings [page]
+              kill <pkg> | install <apk> | broadcast <action>
+  BATCH:      run <script> | dumpperms | grants | status | list
+HELP
+        ;;
+esac
